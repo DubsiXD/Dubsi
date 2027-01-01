@@ -23,6 +23,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
       - name: Preparar Android SDK
         run: |
           echo "Buscando Android SDK..."
@@ -33,9 +38,28 @@ jobs:
             exit 1
           fi
 
-          echo "Encontrado: $SDKMANAGER"
           SDKMANAGER_DIR=$(dirname "$SDKMANAGER")
           echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
 
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Crear proyecto Timer
+        run: bash crear-timer.sh
+
+      - name: Corregir dependencia de actividad
+        run: |
+          sed -i '/implementation("androidx.media3:media3-exoplayer/i\    implementation("androidx.activity:activity-ktx:1.10.0")' app/build.gradle.kts
+          sed -i 's/import android.app.Activity/import androidx.activity.ComponentActivity/' app/src/main/java/com/timer/privateplayer/MainActivity.kt
+          sed -i 's/class MainActivity : Activity()/class MainActivity : ComponentActivity()/' app/src/main/java/com/timer/privateplayer/MainActivity.kt
+
+      - name: Compilar Timer
+        run: gradle assembleDebug
+
+      - name: Guardar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Timer-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+

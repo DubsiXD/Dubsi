@@ -55,8 +55,8 @@ android {
         applicationId = "com.timer.privateplayer"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 }
 
@@ -269,7 +269,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun setImmersiveMode(enabled: Boolean) {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (enabled) {
+            (View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+        } else {
+            View.SYSTEM_UI_FLAG_VISIBLE
+        }
+    }
+
     private fun showLibrary() {
+        setImmersiveMode(false)
         loadVideos()
         root = createRoot()
 
@@ -608,85 +623,58 @@ class MainActivity : ComponentActivity() {
 
         current = index
         val file = videos[index]
-        root = createRoot()
+        setImmersiveMode(true)
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(14))
+        // El reproductor ocupa toda la pantalla: sin título ni botones debajo.
+        val playerContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = ViewGroup.LayoutParams(-1, -1)
         }
-        val back = TextView(this).apply {
-            text = "‹"
-            textSize = 34f
-            gravity = Gravity.CENTER
-            setTextColor(purpleLightColor)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(46))
-            setOnClickListener {
-                player.pause()
-                showLibrary()
-            }
-        }
-        header.addView(back)
-        val title = label(file.nameWithoutExtension, 17f, whiteColor, true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(header)
 
-        val playerCard = FrameLayout(this).apply {
-            background = rounded(Color.BLACK, 18)
-            clipToOutline = true
-        }
         val playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            setControllerShowTimeoutMs(3000)
+            setControllerHideOnTouch(true)
             layoutParams = FrameLayout.LayoutParams(-1, -1)
         }
-        playerCard.addView(playerView)
-        root.addView(playerCard, LinearLayout.LayoutParams(-1, 0, 1f))
+        playerContainer.addView(playerView)
 
-        val speedLabel = label("Velocidad: ${speed}x", 12f, mutedColor, true).apply {
+        // La velocidad aparece dentro de la propia pantalla y solo junto a los controles.
+        val speedButton = TextView(this).apply {
+            text = "${speed}x · Velocidad"
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, dp(8))
-        }
-        root.addView(speedLabel)
-
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        controls.addView(playerControl("−10 s") {
-            player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
-        }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        controls.addView(playerControl("＋10 s") {
-            player.seekTo(player.currentPosition + 10_000)
-        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-            marginStart = dp(8)
-        })
-        controls.addView(playerControl("Velocidad") {
-            showSpeedDialog {
-                speedLabel.text = "Velocidad: ${speed}x"
+            setTextColor(whiteColor)
+            background = rounded(0xCC211B2B.toInt(), 18, purpleColor)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(18), dp(16), 0)
             }
-        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-            marginStart = dp(8)
-        })
-        root.addView(controls)
-
-        val nextButton = actionButton("⤨", "Siguiente vídeo", false) {
-            playNext()
+            setOnClickListener {
+                showSpeedDialog {
+                    text = "${speed}x velocidad"
+                }
+            }
         }
-        root.addView(nextButton, LinearLayout.LayoutParams(-1, dp(50)).apply {
-            topMargin = dp(8)
-        })
+        playerContainer.addView(speedButton)
 
-        setContentView(root)
+        playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { visibility ->
+                speedButton.visibility = visibility
+            }
+        )
+
+        setContentView(playerContainer)
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         player.setPlaybackSpeed(speed)
         player.prepare()
         player.play()
+
+        // Al entrar se ve únicamente el vídeo. Un toque muestra los controles nativos.
+        playerView.hideController()
     }
 
     private fun playerControl(text: String, action: () -> Unit): TextView {
@@ -803,6 +791,23 @@ class MainActivity : ComponentActivity() {
 
     private fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    override fun onStop() {
+        // Nunca dejar audio reproduciéndose al apagar la pantalla o salir de Timer.
+        if (::player.isInitialized) player.pause()
+        super.onStop()
+    }
+
+    @Deprecated("Deprecated in Android, kept for compatibility with the app navigation")
+    override fun onBackPressed() {
+        if (current >= 0) {
+            player.pause()
+            current = -1
+            showLibrary()
+        } else {
+            super.onBackPressed()
+        }
     }
 
     override fun onDestroy() {

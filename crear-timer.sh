@@ -55,8 +55,8 @@ android {
         applicationId = "com.timer.privateplayer"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 6
+        versionName = "1.5"
     }
 }
 
@@ -129,12 +129,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
 import java.io.File
 import java.util.Locale
 
@@ -155,12 +157,35 @@ class MainActivity : ComponentActivity() {
     private var shuffle = false
     private var speed = 1f
     private var searchQuery = ""
+    private var selectedAspect = "Adaptar"
+    private var selectedTab = "Todos"
+    private var selectedFolder: String? = null
+    private val folderPrefs by lazy { getSharedPreferences("timer_folders", Context.MODE_PRIVATE) }
 
+    private fun folderNames(): MutableSet<String> =
+        folderPrefs.getStringSet("folders", emptySet())?.toMutableSet() ?: mutableSetOf()
+
+    private fun folderFor(file: File): String? = folderPrefs.getString("video_${file.name}", null)
+
+    private fun assignFolder(file: File, folder: String?) {
+        folderPrefs.edit().apply {
+            if (folder.isNullOrBlank()) remove("video_${file.name}")
+            else putString("video_${file.name}", folder)
+        }.apply()
+    }
+
+    // Selector visual del sistema: abre la galería y muestra únicamente vídeos.
     private val picker = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
+        ActivityResultContracts.PickMultipleVisualMedia(50)
     ) { uris ->
-        uris?.forEach { importVideo(it) }
+        uris.forEach { importVideo(it) }
         showLibrary()
+    }
+
+    private fun openVideoGallery() {
+        picker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -333,7 +358,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val importButton = actionButton("＋", "Importar vídeos", true) {
-            picker.launch(arrayOf("video/*"))
+            openVideoGallery()
         }
         actions.addView(importButton, LinearLayout.LayoutParams(0, dp(58), 1f))
 
@@ -344,6 +369,31 @@ class MainActivity : ComponentActivity() {
         downloadParams.marginStart = dp(10)
         actions.addView(downloadButton, downloadParams)
         content.addView(actions)
+
+        // Pestañas de biblioteca
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply {
+                topMargin = dp(18)
+            }
+        }
+        val allTab = actionButton("▦", "Todos los vídeos", selectedTab == "Todos") {
+            selectedTab = "Todos"
+            selectedFolder = null
+            searchQuery = ""
+            showLibrary()
+        }
+        tabs.addView(allTab, LinearLayout.LayoutParams(0, -1, 1f))
+        val foldersTab = actionButton("▣", "Carpetas", selectedTab == "Carpetas") {
+            selectedTab = "Carpetas"
+            selectedFolder = null
+            searchQuery = ""
+            showLibrary()
+        }
+        val folderTabParams = LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(9) }
+        tabs.addView(foldersTab, folderTabParams)
+        content.addView(tabs)
 
         // Buscador
         val search = EditText(this).apply {
@@ -379,16 +429,34 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(14))
         }
-        val sectionTitle = label("Mi biblioteca", 19f, whiteColor, true)
+        val sectionTitle = label(
+            if (selectedTab == "Todos") "Todos los vídeos" else (selectedFolder ?: "Mis carpetas"),
+            19f, whiteColor, true
+        )
         sectionHeader.addView(sectionTitle, LinearLayout.LayoutParams(0, -2, 1f))
-        val count = label("${videos.size} ${if (videos.size == 1) "vídeo" else "vídeos"}", 12f, purpleLightColor, true)
-        sectionHeader.addView(count)
+        if (selectedTab == "Carpetas" && selectedFolder == null) {
+            val create = TextView(this).apply {
+                text = "+ Crear carpeta"
+                textSize = 12f
+                setTextColor(purpleLightColor)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = rounded(panelColor, 12)
+                setOnClickListener { createFolderDialog() }
+            }
+            sectionHeader.addView(create)
+        } else {
+            val visibleCount = if (selectedTab == "Todos") videos.size else videos.count { folderFor(it) == selectedFolder }
+            val count = label("$visibleCount vídeos", 12f, purpleLightColor, true)
+            sectionHeader.addView(count)
+        }
         content.addView(sectionHeader)
 
         gridContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        renderVideoGrid(gridContainer)
+        if (selectedTab == "Carpetas" && selectedFolder == null) renderFolders(gridContainer)
+        else renderVideoGrid(gridContainer)
         content.addView(gridContainer)
 
         // Reproducción aleatoria
@@ -454,8 +522,13 @@ class MainActivity : ComponentActivity() {
     private fun renderVideoGrid(container: LinearLayout) {
         container.removeAllViews()
 
-        val filtered = videos.filter {
-            it.nameWithoutExtension.contains(searchQuery, ignoreCase = true)
+        val filtered = videos.filter { file ->
+            val inSection = when {
+                selectedTab == "Todos" -> true
+                selectedFolder != null -> folderFor(file) == selectedFolder
+                else -> false
+            }
+            inSection && file.nameWithoutExtension.contains(searchQuery, ignoreCase = true)
         }
 
         if (filtered.isEmpty()) {
@@ -512,12 +585,164 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun renderFolders(container: LinearLayout) {
+        container.removeAllViews()
+        val folders = folderNames().sortedBy { it.lowercase(Locale.ROOT) }
+        if (folders.isEmpty()) {
+            val empty = label("Aún no tienes carpetas. Pulsa + Crear carpeta para organizar tus vídeos.", 13f, mutedColor)
+            empty.gravity = Gravity.CENTER
+            empty.setPadding(dp(20), dp(30), dp(20), dp(30))
+            empty.background = rounded(panelColor, 16)
+            container.addView(empty)
+            return
+        }
+        folders.forEach { folder ->
+            val count = videos.count { folderFor(it) == folder }
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(panelColor, 15)
+                setPadding(dp(16), dp(15), dp(14), dp(15))
+                layoutParams = LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(10) }
+                setOnClickListener {
+                    selectedFolder = folder
+                    searchQuery = ""
+                    showLibrary()
+                }
+            }
+            item.addView(label("▣", 24f, purpleLightColor, true))
+            val details = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+            }
+            details.addView(label(folder, 14f, whiteColor, true))
+            details.addView(label("$count ${if (count == 1) "vídeo" else "vídeos"}", 11f, mutedColor))
+            item.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+            val menu = TextView(this).apply {
+                text = "⋯"
+                textSize = 24f
+                setTextColor(purpleLightColor)
+                setPadding(dp(10), 0, dp(4), 0)
+                setOnClickListener { showFolderOptions(folder) }
+            }
+            item.addView(menu)
+            container.addView(item)
+        }
+        val unfiled = videos.count { folderFor(it).isNullOrBlank() }
+        val unfiledRow = label("Sin carpeta · $unfiled vídeos", 12f, mutedColor).apply {
+            setPadding(dp(5), dp(10), 0, dp(10))
+        }
+        container.addView(unfiledRow)
+    }
+
+    private fun createFolderDialog() {
+        val input = EditText(this).apply {
+            hint = "Nombre de la carpeta"
+            setTextColor(whiteColor)
+            setHintTextColor(mutedColor)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Crear carpeta")
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Crear") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isBlank()) toast("Escribe un nombre")
+                else if (folderNames().any { it.equals(name, true) }) toast("Ya existe una carpeta con ese nombre")
+                else {
+                    val names = folderNames().apply { add(name) }
+                    folderPrefs.edit().putStringSet("folders", names).apply()
+                    showLibrary()
+                    toast("Carpeta creada")
+                }
+            }
+            .show()
+    }
+
+    private fun showMoveVideoDialog(file: File) {
+        val folders = folderNames().sorted()
+        val choices = listOf("Sin carpeta") + folders
+        AlertDialog.Builder(this)
+            .setTitle("Mover «${file.nameWithoutExtension}»")
+            .setItems(choices.toTypedArray()) { _, which ->
+                assignFolder(file, if (which == 0) null else folders[which - 1])
+                showLibrary()
+                toast("Vídeo organizado")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showFolderOptions(folder: String) {
+        AlertDialog.Builder(this)
+            .setTitle(folder)
+            .setItems(arrayOf("Renombrar", "Eliminar carpeta")) { _, which ->
+                if (which == 0) renameFolderDialog(folder) else deleteFolder(folder)
+            }
+            .show()
+    }
+
+    private fun renameFolderDialog(oldName: String) {
+        val input = EditText(this).apply {
+            setText(oldName)
+            setTextColor(whiteColor)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Renombrar carpeta")
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar") { _, _ ->
+                val newName = input.text.toString().trim()
+                val names = folderNames()
+                if (newName.isBlank()) toast("El nombre no puede estar vacío")
+                else if (names.any { it != oldName && it.equals(newName, true) }) toast("Ya existe esa carpeta")
+                else {
+                    names.remove(oldName)
+                    names.add(newName)
+                    val editor = folderPrefs.edit().putStringSet("folders", names)
+                    videos.filter { folderFor(it) == oldName }.forEach { editor.putString("video_${it.name}", newName) }
+                    editor.apply()
+                    selectedFolder = if (selectedFolder == oldName) newName else selectedFolder
+                    showLibrary()
+                }
+            }
+            .show()
+    }
+
+    private fun deleteFolder(folder: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Eliminar carpeta")
+            .setMessage("Se eliminará la carpeta, pero los vídeos no se borrarán. Quedarán en Todos los vídeos.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ ->
+                val names = folderNames().apply { remove(folder) }
+                val editor = folderPrefs.edit().putStringSet("folders", names)
+                videos.filter { folderFor(it) == folder }.forEach { editor.remove("video_${it.name}") }
+                editor.apply()
+                selectedFolder = null
+                showLibrary()
+            }
+            .show()
+    }
+
     private fun videoCard(file: File, index: Int): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(panelColor, 16)
             clipToOutline = true
             setOnClickListener { playVideo(index) }
+            setOnLongClickListener {
+                showMoveVideoDialog(file)
+                true
+            }
         }
 
         val imageFrame = FrameLayout(this).apply {
@@ -561,6 +786,19 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { confirmDelete(file) }
         }
         imageFrame.addView(delete)
+
+        val move = TextView(this).apply {
+            text = "▣"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(whiteColor)
+            background = rounded(0xCC17121F.toInt(), 30)
+            layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.START or Gravity.TOP).apply {
+                setMargins(dp(7), dp(7), 0, 0)
+            }
+            setOnClickListener { showMoveVideoDialog(file) }
+        }
+        imageFrame.addView(move)
         card.addView(imageFrame)
 
         val name = label(file.nameWithoutExtension, 12f, whiteColor, true).apply {
@@ -637,9 +875,26 @@ class MainActivity : ComponentActivity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             setControllerShowTimeoutMs(3000)
             setControllerHideOnTouch(true)
-            layoutParams = FrameLayout.LayoutParams(-1, -1)
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
         }
         playerContainer.addView(playerView)
+
+        // Selector de encuadre integrado en la pantalla del reproductor.
+        val aspectButton = TextView(this).apply {
+            text = "▣  $selectedAspect"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(whiteColor)
+            background = rounded(0xCC211B2B.toInt(), 18, purpleColor)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(16), dp(18), 0, 0)
+            }
+            setOnClickListener { showAspectDialog(playerView, this) }
+        }
+        playerContainer.addView(aspectButton)
 
         // La velocidad aparece dentro de la propia pantalla y solo junto a los controles.
         val speedButton = TextView(this).apply {
@@ -664,6 +919,7 @@ class MainActivity : ComponentActivity() {
         playerView.setControllerVisibilityListener(
             PlayerView.ControllerVisibilityListener { visibility ->
                 speedButton.visibility = visibility
+                aspectButton.visibility = visibility
             }
         )
 
@@ -675,6 +931,47 @@ class MainActivity : ComponentActivity() {
 
         // Al entrar se ve únicamente el vídeo. Un toque muestra los controles nativos.
         playerView.hideController()
+    }
+
+    private fun showAspectDialog(playerView: PlayerView, button: TextView) {
+        val options = arrayOf("Adaptar", "Llenar", "Estirar", "Original", "16:9", "4:3")
+        AlertDialog.Builder(this)
+            .setTitle("Encuadre del vídeo")
+            .setItems(options) { _, which ->
+                selectedAspect = options[which]
+                val params = playerView.layoutParams as FrameLayout.LayoutParams
+                val screenWidth = resources.displayMetrics.widthPixels
+                val screenHeight = resources.displayMetrics.heightPixels
+                when (selectedAspect) {
+                    "Llenar" -> {
+                        params.width = -1
+                        params.height = -1
+                        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    }
+                    "Estirar" -> {
+                        params.width = -1
+                        params.height = -1
+                        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    }
+                    "16:9", "4:3" -> {
+                        val ratio = if (selectedAspect == "16:9") 16f / 9f else 4f / 3f
+                        val width = minOf(screenWidth, (screenHeight * ratio).toInt())
+                        val height = (width / ratio).toInt()
+                        params.width = width
+                        params.height = height
+                        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    else -> {
+                        params.width = -1
+                        params.height = -1
+                        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                }
+                params.gravity = Gravity.CENTER
+                playerView.layoutParams = params
+                button.text = "▣  $selectedAspect"
+            }
+            .show()
     }
 
     private fun playerControl(text: String, action: () -> Unit): TextView {
@@ -777,7 +1074,7 @@ class MainActivity : ComponentActivity() {
             .setTitle("Timer")
             .setItems(arrayOf("Importar vídeos", "Descargar desde enlace", "Acerca de Timer")) { _, which ->
                 when (which) {
-                    0 -> picker.launch(arrayOf("video/*"))
+                    0 -> openVideoGallery()
                     1 -> showDownloadDialog()
                     2 -> AlertDialog.Builder(this)
                         .setTitle("Acerca de Timer")

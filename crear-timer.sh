@@ -336,7 +336,7 @@ class MainActivity : ComponentActivity() {
             setHintTextColor(mutedColor)
             setTextColor(whiteColor)
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             background = rounded(panelColor, 15)
             setPadding(dp(16), 0, dp(16), 0)
             compoundDrawablePadding = dp(8)

@@ -84,19 +84,23 @@ EOF
 cat > app/src/main/AndroidManifest.xml <<'EOF'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+
     <application
         android:allowBackup="false"
         android:label="Timer"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true">
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+
         </activity>
     </application>
 </manifest>
@@ -105,6 +109,7 @@ EOF
 cat > app/src/main/java/com/timer/privateplayer/MainActivity.kt <<'EOF'
 package com.timer.privateplayer
 
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
@@ -124,7 +129,6 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var root: LinearLayout
     private lateinit var player: ExoPlayer
-    private lateinit var playerView: PlayerView
 
     private val videos = mutableListOf<File>()
     private var current = -1
@@ -307,7 +311,6 @@ class MainActivity : ComponentActivity() {
         }
 
         scroll.addView(list)
-
         root.addView(
             scroll,
             LinearLayout.LayoutParams(-1, 0, 1f)
@@ -320,7 +323,7 @@ class MainActivity : ComponentActivity() {
         current = index
         baseScreen(videos[index].nameWithoutExtension)
 
-        playerView = PlayerView(this).apply {
+        val playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
         }
@@ -404,7 +407,7 @@ class MainActivity : ComponentActivity() {
             .setTitle("Descargar vídeo")
             .setMessage(
                 "Admite enlaces directos de archivos de vídeo. " +
-                "Los enlaces de publicaciones de X pueden necesitar " +
+                "Los enlaces de publicaciones de X necesitan " +
                 "un extractor compatible y no están garantizados."
             )
             .setView(field)
@@ -437,10 +440,8 @@ class MainActivity : ComponentActivity() {
                         ) as DownloadManager
 
                         manager.enqueue(request)
-
                         toast(
-                            "Descarga iniciada. Cuando termine, " +
-                            "importa el archivo desde el teléfono."
+                            "Descarga iniciada. Después importa el archivo."
                         )
                     } catch (e: Exception) {
                         toast("No se pudo iniciar la descarga")
